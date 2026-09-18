@@ -577,3 +577,114 @@ class TestBackwardsShooting:
         )
         assert single is not None
         np.testing.assert_allclose(rf.zs[idx], single.z, atol=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# F.  Saved samples stay inside the waveguide
+# ---------------------------------------------------------------------------
+
+
+def _sloped_bottom_env(
+    z_top=5050.0, z_end=4790.0, r_max=225e3, nr_bathy=10, nz=600, nr=501
+):
+    """Munk profile over a bottom sloping linearly from `z_top` to `z_end`."""
+    z = np.linspace(0.0, 6000.0, nz)
+    r = np.linspace(0.0, r_max, nr)
+    c_2d = np.outer(np.ones(nr), munk_ssp(z))
+    ssp = xr.DataArray(c_2d, dims=["range", "depth"], coords={"range": r, "depth": z})
+    r_bathy = np.linspace(0.0, r_max, nr_bathy)
+    depth = np.linspace(z_top, z_end, nr_bathy)
+    bathy = xr.DataArray(depth, dims=["range"], coords={"range": r_bathy})
+    env = OceanEnvironment2D(
+        sound_speed=ssp, bathymetry=bathy, flat_earth_transform=False
+    )
+    return env, r_bathy, depth
+
+
+class TestSavedSamplesInsideWaveguide:
+    """
+    `_interpolate_ray` resamples each between-bounce integration segment onto the
+    shared `range_save` grid, picking the NEAREST grid index to each endpoint. Those
+    indices routinely lie outside the segment's own span, and `sol.sol` is scipy's
+    dense output, which extrapolates its polynomial rather than refusing -- so the
+    saved path used to run straight through the seafloor (and the surface) by up to
+    half a grid spacing times tan(grazing angle).
+
+    The overshoot grew as `num_range_save` shrank, which is what made it easy to miss:
+    at the default fan resolution used by downstream inversion code (100 samples over
+    150 km) the deepest saved sample sat ~470 m below a 5000 m bottom.
+    """
+
+    @pytest.mark.parametrize("num_range_save", [100, 1000])
+    def test_no_samples_below_bottom(self, num_range_save):
+        env, r_bathy, depth = _sloped_bottom_env()
+        rays = shoot_rays(
+            source_depth=2200.0,
+            source_range=0.0,
+            launch_angles=np.linspace(-35.0, 35.0, 61),
+            receiver_range=150e3,
+            num_range_save=num_range_save,
+            environment=env,
+            flatearth=False,
+            debug=False,
+        )
+        assert np.any(np.asarray(rays.n_botts) > 0), (
+            "no ray reached the bottom; the test geometry no longer exercises the bug"
+        )
+
+        rs = np.asarray(rays.rs, dtype=float)
+        zs = -np.asarray(rays.zs, dtype=float)  # stored negative-down -> positive-down
+        below = zs - np.interp(rs, r_bathy, depth)
+
+        # 1 m of slack covers the terminal event's own detection tolerance; the bug
+        # produced hundreds of metres, so this is nowhere near the failure scale.
+        assert np.nanmax(below) < 1.0, (
+            f"saved ray samples reach {np.nanmax(below):.1f} m below the seafloor at "
+            f"num_range_save={num_range_save}; segment dense output is being "
+            f"extrapolated past a bounce"
+        )
+
+    def test_no_samples_above_surface(self):
+        env, _, _ = _sloped_bottom_env()
+        rays = shoot_rays(
+            source_depth=2200.0,
+            source_range=0.0,
+            launch_angles=np.linspace(-35.0, 35.0, 61),
+            receiver_range=150e3,
+            num_range_save=100,
+            environment=env,
+            flatearth=False,
+            debug=False,
+        )
+        assert np.any(np.asarray(rays.n_surfs) > 0), (
+            "no ray reached the surface; the test geometry no longer exercises the bug"
+        )
+        zs = -np.asarray(rays.zs, dtype=float)
+        assert np.nanmin(zs) > -1.0, (
+            f"saved ray samples reach {-np.nanmin(zs):.1f} m above the surface"
+        )
+
+    def test_travel_time_independent_of_save_resolution(self):
+        """The fix touches saved samples only -- never the integration.
+
+        The ray state is carried across a bounce by `sol.y[:, -1]` plus the terminal
+        event, so the arrival time at the receiver must not depend on how densely the
+        path happened to be sampled on the way there.
+        """
+        env, _, _ = _sloped_bottom_env()
+        times = []
+        for num_range_save in (100, 1000):
+            rays = shoot_rays(
+                source_depth=2200.0,
+                source_range=0.0,
+                launch_angles=np.linspace(-35.0, 35.0, 61),
+                receiver_range=150e3,
+                num_range_save=num_range_save,
+                environment=env,
+                flatearth=False,
+                debug=False,
+            )
+            times.append(np.asarray(rays.ts, dtype=float)[:, -1])
+
+        assert times[0].shape == times[1].shape
+        np.testing.assert_allclose(times[0], times[1], rtol=0, atol=1e-12)

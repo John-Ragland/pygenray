@@ -769,7 +769,25 @@ def _interpolate_ray(sols: list, range_save: np.array):
         if idx1 == idx2:
             continue  # Skip if no range points exist in segment
 
-        full_ray[:, idx1:idx2] = sol.sol(range_save[idx1:idx2])
+        # `idx1`/`idx2` are the NEAREST grid points to the segment's endpoints, so
+        # they routinely fall outside [sol.t[0], sol.t[-1]] -- by up to half a grid
+        # spacing. `sol.sol` is scipy's dense output and extrapolates its polynomial
+        # outside the integration interval without complaint, so the first sample of
+        # a post-bounce segment used to be the upgoing ray run BACKWARDS past the
+        # bounce, i.e. below the seafloor (and likewise above the surface). Clamping
+        # the query points puts those samples exactly on the bounce instead, which is
+        # where the ray actually turned.
+        #
+        # The overshoot was (half the save spacing) * tan(grazing angle), so it grew
+        # as `num_range_save` shrank: with a bottom sloping 5050 -> 4790 m over
+        # 225 km, a 2200 m source and a 150 km receiver, the deepest saved sample sat
+        # 473 m below the bottom at num_range_save=100 and 49 m at 1000.
+        #
+        # This only ever affected the SAVED samples. The integration itself restarts
+        # each segment from `sol.y[:, -1]` and the terminal bounce event, so travel
+        # times, bounce counts and ray ids were never touched.
+        x_query = np.clip(range_save[idx1:idx2], sol.t[0], sol.t[-1])
+        full_ray[:, idx1:idx2] = sol.sol(x_query)
 
     # Append final ray state to full_ray
     full_ray = np.concatenate(
