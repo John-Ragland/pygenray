@@ -32,6 +32,9 @@ dependencies = [
   "numba",
   "tqdm",
 ]
+[project.scripts]
+pygenray = "pygenray.cli:main"
+
 [project.optional-dependencies]
 docs = [
   "furo",

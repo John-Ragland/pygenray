@@ -11,6 +11,7 @@ A python package for simulated 2D ray-based acoustic propagation underwater. Thi
 ## Table of Contents
 
 - [Installation](#installation)
+- [Benchmark](#benchmark)
 - [License](#license)
 
 ## Installation
@@ -18,6 +19,18 @@ A python package for simulated 2D ray-based acoustic propagation underwater. Thi
 ```console
 pip install pygenray
 ```
+
+## Benchmark
+
+Measure multiprocessing scaling and end-to-end (ray fan → eigenray) performance on your machine:
+
+```console
+pygenray --benchmark          # ~15-20 min on a 64-core node
+pygenray --benchmark --quick  # ~1 min smoke test
+pygenray --benchmark --full   # 1 h+, more repeats and larger fans
+```
+
+Results are written to `./pygenray-benchmark-<timestamp>/` (`results.json` plus figures). See the [benchmark docs](docs/benchmark.md) for details.
 
 ## License
 
