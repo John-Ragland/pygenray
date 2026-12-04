@@ -16,6 +16,15 @@ from pygenray.launch_rays import shoot_ray, shoot_rays
 
 FIXTURE_DIR = pathlib.Path(__file__).parent / "fixtures"
 
+# Golden-file tolerances. Results drift slightly between machines and dependency
+# versions (fastmath=True, adaptive step control), so these sit ~5x above the
+# drift measured between the March 2026 Munk fixture and a later rebuild.
+TOL_T = 3e-6  # travel time, s
+TOL_Z = 0.05  # depth / range, m
+TOL_P = 1e-8  # ray parameter, s/m (values are O(1e-4))
+TOL_ANGLE = 1e-3  # degrees
+TOL_Z_EIGENRAY = 1.0  # m; find_eigenrays only converges to ztol=1 m
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -375,15 +384,124 @@ class TestMunkRegression:
         ref = np.load(self.FIXTURE)
         rf = self._run_rays()
 
+        # Tolerances are ~5x the drift seen between machines / dependency versions
+        # (fixture vs. a 2026-12 rebuild: dt 1.3e-6 s, dz 9e-3 m, dp 1.5e-9 s/m).
+        # ps is O(1e-4) s/m, so its tolerance must be absolute and small.
         np.testing.assert_allclose(
-            rf.ts, ref["ts"], atol=1e-6, err_msg="Travel times changed"
+            rf.ts, ref["ts"], rtol=0, atol=TOL_T, err_msg="Travel times changed"
         )
-        np.testing.assert_allclose(rf.zs, ref["zs"], atol=0.1, err_msg="Depths changed")
         np.testing.assert_allclose(
-            rf.ps, ref["ps"], atol=0.1, err_msg="Ray parameters changed"
+            rf.zs, ref["zs"], rtol=0, atol=TOL_Z, err_msg="Depths changed"
         )
+        np.testing.assert_allclose(
+            rf.ps, ref["ps"], rtol=0, atol=TOL_P, err_msg="Ray parameters changed"
+        )
+        np.testing.assert_array_equal(rf.thetas, ref["thetas"])
         np.testing.assert_array_equal(rf.n_botts, ref["n_botts"])
         np.testing.assert_array_equal(rf.n_surfs, ref["n_surfs"])
+
+
+def _range_dependent_env():
+    """Munk profile plus a range-periodic perturbation, over a sloping bottom."""
+    z = np.linspace(0.0, 5000.0, 251)
+    r = np.linspace(0.0, 40e3, 41)
+    dc = 3.0 * np.sin(2 * np.pi * r / 20e3)[:, None] * np.exp(-z / 1000.0)[None, :]
+    c_2d = munk_ssp(z)[None, :] + dc
+    ssp = xr.DataArray(c_2d, dims=["range", "depth"], coords={"range": r, "depth": z})
+    bathy = xr.DataArray(
+        4500.0 - 500.0 * r / r.max(), dims=["range"], coords={"range": r}
+    )
+    return OceanEnvironment2D(
+        sound_speed=ssp, bathymetry=bathy, flat_earth_transform=False
+    )
+
+
+class TestPipelineRegression:
+    """
+    Golden-file regression for the code paths TestMunkRegression does not reach:
+    the multiprocessing branch of shoot_rays (>= 70 rays), a single shoot_ray,
+    RayFan indexing / slicing / concatenation, and find_eigenrays, in a
+    range-dependent environment with bottom interaction.
+
+    The fixture was verified bit-for-bit identical to the output of the code
+    before the benchmark branch (which added Ray.nfev to these paths).
+    Regenerate with ``pytest --regenerate-physics`` after intentional physics changes.
+    """
+
+    FIXTURE = FIXTURE_DIR / "pipeline_regression.npz"
+    SOURCE_DEPTH = 1000.0
+    RECEIVER_RANGE = 40e3
+    NUM_RANGE_SAVE = 100
+    ANGLES = np.linspace(-14.0, 14.0, 80)
+    RECEIVER_DEPTHS = [800.0, 2000.0]
+    FAN_KEYS = ("thetas", "rs", "ts", "zs", "ps", "n_botts", "n_surfs")
+    EIG_KEYS = ("ts", "zs", "ps", "launch_angles", "received_angles", "n_botts", "n_surfs")
+
+    @pytest.fixture(scope="class")
+    def outputs(self):
+        env = _range_dependent_env()
+        common = dict(debug=False, flatearth=False)
+        out = {}
+
+        ray = shoot_ray(
+            self.SOURCE_DEPTH, 0.0, 7.0, self.RECEIVER_RANGE, self.NUM_RANGE_SAVE, env,
+            **common,
+        )
+        for k in ("r", "t", "z", "p", "n_bottom", "n_surface"):
+            out[f"single_{k}"] = np.asarray(getattr(ray, k))
+
+        fan = shoot_rays(
+            self.SOURCE_DEPTH, 0.0, self.ANGLES, self.RECEIVER_RANGE,
+            self.NUM_RANGE_SAVE, env, n_processes=2, **common,
+        )
+        assert len(self.ANGLES) >= 70, "must exercise the multiprocessing branch"
+        for name, rf in (
+            ("fan", fan),
+            ("slice", fan[10:40:3]),
+            ("add", fan[0:5] + fan[60:70]),
+        ):
+            for k in self.FAN_KEYS:
+                out[f"{name}_{k}"] = np.asarray(getattr(rf, k))
+        out["index_z"] = fan[17].z
+
+        from pygenray.eigenrays import find_eigenrays
+
+        eig = find_eigenrays(
+            fan, self.RECEIVER_DEPTHS, self.SOURCE_DEPTH, 0.0, self.RECEIVER_RANGE,
+            self.NUM_RANGE_SAVE, env, num_workers=2, **common,
+        )
+        for i in range(len(self.RECEIVER_DEPTHS)):
+            for k in self.EIG_KEYS:
+                out[f"eig{i}_{k}"] = np.asarray(getattr(eig, k)[i])
+        return out
+
+    def test_regression(self, request, outputs):
+        regenerate = request.config.getoption("--regenerate-physics", default=False)
+        if regenerate or not self.FIXTURE.exists():
+            self.FIXTURE.parent.mkdir(parents=True, exist_ok=True)
+            np.savez(self.FIXTURE, **outputs)
+            pytest.skip("Fixture (re)generated; skipping comparison")
+
+        ref = np.load(self.FIXTURE)
+        assert set(outputs) == set(ref.files)
+        for k, ref_val in ref.items():
+            val = outputs[k]
+            assert val.shape == ref_val.shape, f"{k}: shape {val.shape} != {ref_val.shape}"
+            if k.endswith(("_n_botts", "_n_surfs", "_n_bottom", "_n_surface")):
+                np.testing.assert_array_equal(val, ref_val, err_msg=k)
+                continue
+            eig = k.startswith("eig")
+            if k.endswith(("_ts", "_t")):
+                atol = TOL_T
+            elif k.endswith(("_ps", "_p")):
+                atol = TOL_P
+            elif k.endswith("_angles"):
+                atol = TOL_ANGLE
+            elif eig and k.endswith("_zs"):
+                atol = TOL_Z_EIGENRAY
+            else:  # depths and ranges, meters
+                atol = TOL_Z
+            np.testing.assert_allclose(val, ref_val, rtol=0, atol=atol, err_msg=k)
 
 
 # ---------------------------------------------------------------------------
