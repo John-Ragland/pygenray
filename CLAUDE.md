@@ -28,6 +28,18 @@ Source lives in `src/pygenray/`. Key modules:
 - `ray_objects.py` — `Ray` and `RayFan` data classes with plotting methods
 - `eigenrays.py` — `find_eigenrays()` using regula falsi root-finding
 - `integration_processes.py` — core ray ODEs (`derivsrd()`), Numba JIT-compiled
+- `cli.py` — `pygenray` console script (`pygenray --benchmark`)
+- `benchmark/` — scaling / end-to-end benchmark (`runner.py` measurements, `report.py` tables/JSON/plots, `environments.py` tiers, `gm_field.py` Garrett-Munk field generator)
+- `data/gm_field.npz` — packaged GM internal-wave field; regenerate with `uv run python -m pygenray.benchmark.gm_field`
+
+## Benchmarking
+
+```bash
+uv run pygenray --benchmark --quick   # ~1 min
+uv run pygenray --benchmark           # ~15-20 min, all tiers, 1..N CPUs
+```
+
+`benchmark/runner.py::run_fan` mirrors the multiprocessing branch of `shoot_rays()` to timestamp each ray; keep it in sync if that branch changes. Run benchmarks on an otherwise idle machine (the report warns when load average is high).
 
 ## Coordinate Convention
 

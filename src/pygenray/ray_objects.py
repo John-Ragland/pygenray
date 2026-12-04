@@ -17,6 +17,7 @@ class Ray:
         n_surface: int,
         launch_angle: float = None,
         source_depth: float = None,
+        nfev: int = None,
     ):
         """
         Parameters
@@ -33,6 +34,9 @@ class Ray:
             number of surface reflections for ray
         launch_angle : float
             launch angle of ray
+        nfev : int
+            number of ray equation (RHS) evaluations used by the ODE solver, summed
+            over all integration segments. None if unknown.
 
         Attributes
         ----------
@@ -44,6 +48,7 @@ class Ray:
         n_surface : np.array
         launch_angle : np.array
         source_depth : np.array
+        nfev : int or None
         """
 
         self.r = r
@@ -56,6 +61,7 @@ class Ray:
             self.launch_angle = launch_angle
         if source_depth is not None:
             self.source_depth = source_depth
+        self.nfev = nfev
         return
 
     def plot(self, **kwargs):
@@ -102,6 +108,9 @@ class RayFan:
             number of surface reflections for rays, (M,) where M is launch angle dimension
         source_depths : np.array
             source depth for each launched ray, (M,) where M is launch angle
+        nfevs : np.array
+            number of ray equation (RHS) evaluations used to integrate each ray, (M,).
+            NaN where unknown.
         """
         # unpack and combine Rays
         thetas = []
@@ -112,6 +121,7 @@ class RayFan:
         n_botts = []
         n_surfs = []
         source_depths = []
+        nfevs = []
 
         for Ray in Rays:
             thetas.append(Ray.launch_angle)
@@ -122,6 +132,8 @@ class RayFan:
             n_botts.append(Ray.n_bottom)
             n_surfs.append(Ray.n_surface)
             source_depths.append(Ray.source_depth)
+            nfev = getattr(Ray, "nfev", None)
+            nfevs.append(np.nan if nfev is None else nfev)
 
         self.thetas = np.array(thetas)
         self.rs = np.array(rs)
@@ -131,6 +143,7 @@ class RayFan:
         self.n_botts = np.array(n_botts)
         self.n_surfs = np.array(n_surfs)
         self.source_depths = np.array(source_depths)
+        self.nfevs = np.array(nfevs, dtype=float)
 
         self.compute_rayids()
         return
@@ -327,6 +340,7 @@ class RayFan:
                 n_surface=self.n_surfs[i],
                 launch_angle=self.thetas[i],
                 source_depth=self.source_depths[i],
+                nfev=self._nfev(i),
             )
             combined_rays.append(ray)
 
@@ -339,10 +353,18 @@ class RayFan:
                 n_surface=other.n_surfs[i],
                 launch_angle=other.thetas[i],
                 source_depth=other.source_depths[i],
+                nfev=other._nfev(i),
             )
             combined_rays.append(ray)
 
         return RayFan(combined_rays)
+
+    def _nfev(self, idx):
+        """nfev of ray `idx` as an int, or None if unknown."""
+        nfevs = getattr(self, "nfevs", None)
+        if nfevs is None or np.isnan(nfevs[idx]):
+            return None
+        return int(nfevs[idx])
 
     def __len__(self):
         """
@@ -392,6 +414,7 @@ class RayFan:
                 n_surface=self.n_surfs[key],
                 launch_angle=self.thetas[key],
                 source_depth=self.source_depths[key],
+                nfev=self._nfev(key),
             )
 
         # Handle slices and array-like indices - return RayFan object
@@ -424,6 +447,7 @@ class RayFan:
                 n_surface=self.n_surfs[i],
                 launch_angle=self.thetas[i],
                 source_depth=self.source_depths[i],
+                nfev=self._nfev(i),
             )
             selected_rays.append(ray)
 

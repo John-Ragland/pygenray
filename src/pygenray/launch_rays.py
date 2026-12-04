@@ -317,6 +317,7 @@ def shoot_ray(
             n_surface,
             launch_angle,
             source_depth,
+            nfev=sum(sol.nfev for sol in sols),
         )
 
         return ray
@@ -573,6 +574,7 @@ def _shoot_single_ray_process(
                 n_bottom,
                 n_surface,
                 source_depth=source_depth,
+                nfev=sum(sol.nfev for sol in sols),
             )
 
     except Exception as e:

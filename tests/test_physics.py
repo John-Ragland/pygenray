@@ -16,6 +16,55 @@ from pygenray.launch_rays import shoot_ray, shoot_rays
 
 FIXTURE_DIR = pathlib.Path(__file__).parent / "fixtures"
 
+COUNT_SUFFIXES = ("n_botts", "n_surfs", "n_bottom", "n_surface", "thetas")
+
+
+def _quantity(key):
+    """Map a fixture key to the physical quantity its tolerance is set by."""
+    if key.endswith(COUNT_SUFFIXES):
+        return "exact"
+    suffix = key.rsplit("_", 1)[-1]
+    if suffix in ("ts", "t"):
+        return "t"
+    if suffix in ("ps", "p"):
+        return "p"
+    if suffix == "angles":
+        return "angle"
+    if key.startswith("eig") and suffix == "zs":
+        return "z_eigenray"
+    return "z"  # depths and ranges, m
+
+
+def _assert_matches_fixture(outputs, ref, tols):
+    """
+    Compare every array in `outputs` to the golden fixture `ref`.
+
+    Ray counts, launch angles and reflection counts must match exactly; float
+    quantities must match to the absolute tolerance in `tols` (keys t, z, p,
+    angle, z_eigenray). On failure, reports the worst drift for every quantity
+    at once rather than stopping at the first mismatching array.
+    """
+    assert set(outputs) == set(ref.files), "fixture keys changed"
+    worst, problems = {}, []
+    for key in ref.files:
+        val, ref_val = np.asarray(outputs[key]), ref[key]
+        if val.shape != ref_val.shape:
+            problems.append(f"{key}: shape {val.shape} != fixture {ref_val.shape}")
+            continue
+        q = _quantity(key)
+        if q == "exact":
+            if not np.array_equal(val, ref_val):
+                problems.append(f"{key}: differs from fixture (must match exactly)")
+            continue
+        diff = float(np.nanmax(np.abs(val - ref_val))) if val.size else 0.0
+        if diff > worst.get(q, (-1.0, ""))[0]:
+            worst[q] = (diff, key)
+    for q, (diff, key) in sorted(worst.items()):
+        if diff > tols[q]:
+            problems.append(f"{q}: max |diff| {diff:.2e} > tol {tols[q]:.0e} (worst: {key})")
+    report = ", ".join(f"{q}={d:.1e}" for q, (d, _) in sorted(worst.items()))
+    assert not problems, "\n".join(problems + [f"max drift per quantity: {report}"])
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -338,6 +387,11 @@ class TestMunkRegression:
 
     FIXTURE = FIXTURE_DIR / "munk_regression.npz"
     ANGLES = [-8.0, -4.0, 0.0, 4.0, 8.0]
+    # Results drift slightly between CPUs (Numba fastmath + adaptive steps).
+    # Measured drift vs. this fixture: CI runner dt 3.5e-6 s; local rebuilds
+    # (several Numba CPU targets) dt <= 3.3e-6 s, dz <= 0.03 m, dp <= 1.5e-9 s/m.
+    # ps is O(1e-4) s/m, so its tolerance must be absolute and small.
+    TOLS = dict(t=2e-5, z=0.1, p=1e-8, angle=1e-3, z_eigenray=1.0)
 
     def _run_rays(self):
         env = _munk_env(r_max=50e3, nr=30, nz=400)
@@ -375,15 +429,98 @@ class TestMunkRegression:
         ref = np.load(self.FIXTURE)
         rf = self._run_rays()
 
-        np.testing.assert_allclose(
-            rf.ts, ref["ts"], atol=1e-6, err_msg="Travel times changed"
+        outputs = {k: getattr(rf, k) for k in ref.files}
+        _assert_matches_fixture(outputs, ref, self.TOLS)
+
+
+def _range_dependent_env():
+    """Munk profile plus a range-periodic perturbation, over a sloping bottom."""
+    z = np.linspace(0.0, 5000.0, 251)
+    r = np.linspace(0.0, 40e3, 41)
+    dc = 3.0 * np.sin(2 * np.pi * r / 20e3)[:, None] * np.exp(-z / 1000.0)[None, :]
+    c_2d = munk_ssp(z)[None, :] + dc
+    ssp = xr.DataArray(c_2d, dims=["range", "depth"], coords={"range": r, "depth": z})
+    bathy = xr.DataArray(
+        4500.0 - 500.0 * r / r.max(), dims=["range"], coords={"range": r}
+    )
+    return OceanEnvironment2D(
+        sound_speed=ssp, bathymetry=bathy, flat_earth_transform=False
+    )
+
+
+class TestPipelineRegression:
+    """
+    Golden-file regression for the code paths TestMunkRegression does not reach:
+    the multiprocessing branch of shoot_rays (>= 70 rays), a single shoot_ray,
+    RayFan indexing / slicing / concatenation, and find_eigenrays, in a
+    range-dependent environment with bottom interaction.
+
+    The fixture was verified bit-for-bit identical to the output of the code
+    before the benchmark branch (which added Ray.nfev to these paths).
+    Regenerate with ``pytest --regenerate-physics`` after intentional physics changes.
+    """
+
+    FIXTURE = FIXTURE_DIR / "pipeline_regression.npz"
+    SOURCE_DEPTH = 1000.0
+    RECEIVER_RANGE = 40e3
+    NUM_RANGE_SAVE = 100
+    ANGLES = np.linspace(-14.0, 14.0, 80)
+    RECEIVER_DEPTHS = [800.0, 2000.0]
+    FAN_KEYS = ("thetas", "rs", "ts", "zs", "ps", "n_botts", "n_surfs")
+    EIG_KEYS = ("ts", "zs", "ps", "launch_angles", "received_angles", "n_botts", "n_surfs")
+    # Bottom interaction in a range-dependent field amplifies CPU-level rounding
+    # differences more than the Munk case. Measured drift vs. this fixture: CI
+    # runner dt 2.3e-5 s; Numba "generic" target dt 3.2e-5 s, dz 0.20 m,
+    # dp 1.8e-8 s/m, eigenray angles 5e-4 deg. Eigenray depths are only
+    # converged to find_eigenrays' ztol=1 m.
+    TOLS = dict(t=1e-4, z=1.0, p=1e-7, angle=3e-3, z_eigenray=1.0)
+
+    @pytest.fixture(scope="class")
+    def outputs(self):
+        env = _range_dependent_env()
+        common = dict(debug=False, flatearth=False)
+        out = {}
+
+        ray = shoot_ray(
+            self.SOURCE_DEPTH, 0.0, 7.0, self.RECEIVER_RANGE, self.NUM_RANGE_SAVE, env,
+            **common,
         )
-        np.testing.assert_allclose(rf.zs, ref["zs"], atol=0.1, err_msg="Depths changed")
-        np.testing.assert_allclose(
-            rf.ps, ref["ps"], atol=0.1, err_msg="Ray parameters changed"
+        for k in ("r", "t", "z", "p", "n_bottom", "n_surface"):
+            out[f"single_{k}"] = np.asarray(getattr(ray, k))
+
+        fan = shoot_rays(
+            self.SOURCE_DEPTH, 0.0, self.ANGLES, self.RECEIVER_RANGE,
+            self.NUM_RANGE_SAVE, env, n_processes=2, **common,
         )
-        np.testing.assert_array_equal(rf.n_botts, ref["n_botts"])
-        np.testing.assert_array_equal(rf.n_surfs, ref["n_surfs"])
+        assert len(self.ANGLES) >= 70, "must exercise the multiprocessing branch"
+        for name, rf in (
+            ("fan", fan),
+            ("slice", fan[10:40:3]),
+            ("add", fan[0:5] + fan[60:70]),
+        ):
+            for k in self.FAN_KEYS:
+                out[f"{name}_{k}"] = np.asarray(getattr(rf, k))
+        out["index_z"] = fan[17].z
+
+        from pygenray.eigenrays import find_eigenrays
+
+        eig = find_eigenrays(
+            fan, self.RECEIVER_DEPTHS, self.SOURCE_DEPTH, 0.0, self.RECEIVER_RANGE,
+            self.NUM_RANGE_SAVE, env, num_workers=2, **common,
+        )
+        for i in range(len(self.RECEIVER_DEPTHS)):
+            for k in self.EIG_KEYS:
+                out[f"eig{i}_{k}"] = np.asarray(getattr(eig, k)[i])
+        return out
+
+    def test_regression(self, request, outputs):
+        regenerate = request.config.getoption("--regenerate-physics", default=False)
+        if regenerate or not self.FIXTURE.exists():
+            self.FIXTURE.parent.mkdir(parents=True, exist_ok=True)
+            np.savez(self.FIXTURE, **outputs)
+            pytest.skip("Fixture (re)generated; skipping comparison")
+
+        _assert_matches_fixture(outputs, np.load(self.FIXTURE), self.TOLS)
 
 
 # ---------------------------------------------------------------------------
