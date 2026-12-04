@@ -16,14 +16,54 @@ from pygenray.launch_rays import shoot_ray, shoot_rays
 
 FIXTURE_DIR = pathlib.Path(__file__).parent / "fixtures"
 
-# Golden-file tolerances. Results drift slightly between machines and dependency
-# versions (fastmath=True, adaptive step control), so these sit ~5x above the
-# drift measured between the March 2026 Munk fixture and a later rebuild.
-TOL_T = 3e-6  # travel time, s
-TOL_Z = 0.05  # depth / range, m
-TOL_P = 1e-8  # ray parameter, s/m (values are O(1e-4))
-TOL_ANGLE = 1e-3  # degrees
-TOL_Z_EIGENRAY = 1.0  # m; find_eigenrays only converges to ztol=1 m
+COUNT_SUFFIXES = ("n_botts", "n_surfs", "n_bottom", "n_surface", "thetas")
+
+
+def _quantity(key):
+    """Map a fixture key to the physical quantity its tolerance is set by."""
+    if key.endswith(COUNT_SUFFIXES):
+        return "exact"
+    suffix = key.rsplit("_", 1)[-1]
+    if suffix in ("ts", "t"):
+        return "t"
+    if suffix in ("ps", "p"):
+        return "p"
+    if suffix == "angles":
+        return "angle"
+    if key.startswith("eig") and suffix == "zs":
+        return "z_eigenray"
+    return "z"  # depths and ranges, m
+
+
+def _assert_matches_fixture(outputs, ref, tols):
+    """
+    Compare every array in `outputs` to the golden fixture `ref`.
+
+    Ray counts, launch angles and reflection counts must match exactly; float
+    quantities must match to the absolute tolerance in `tols` (keys t, z, p,
+    angle, z_eigenray). On failure, reports the worst drift for every quantity
+    at once rather than stopping at the first mismatching array.
+    """
+    assert set(outputs) == set(ref.files), "fixture keys changed"
+    worst, problems = {}, []
+    for key in ref.files:
+        val, ref_val = np.asarray(outputs[key]), ref[key]
+        if val.shape != ref_val.shape:
+            problems.append(f"{key}: shape {val.shape} != fixture {ref_val.shape}")
+            continue
+        q = _quantity(key)
+        if q == "exact":
+            if not np.array_equal(val, ref_val):
+                problems.append(f"{key}: differs from fixture (must match exactly)")
+            continue
+        diff = float(np.nanmax(np.abs(val - ref_val))) if val.size else 0.0
+        if diff > worst.get(q, (-1.0, ""))[0]:
+            worst[q] = (diff, key)
+    for q, (diff, key) in sorted(worst.items()):
+        if diff > tols[q]:
+            problems.append(f"{q}: max |diff| {diff:.2e} > tol {tols[q]:.0e} (worst: {key})")
+    report = ", ".join(f"{q}={d:.1e}" for q, (d, _) in sorted(worst.items()))
+    assert not problems, "\n".join(problems + [f"max drift per quantity: {report}"])
 
 
 # ---------------------------------------------------------------------------
@@ -347,6 +387,11 @@ class TestMunkRegression:
 
     FIXTURE = FIXTURE_DIR / "munk_regression.npz"
     ANGLES = [-8.0, -4.0, 0.0, 4.0, 8.0]
+    # Results drift slightly between CPUs (Numba fastmath + adaptive steps).
+    # Measured drift vs. this fixture: CI runner dt 3.5e-6 s; local rebuilds
+    # (several Numba CPU targets) dt <= 3.3e-6 s, dz <= 0.03 m, dp <= 1.5e-9 s/m.
+    # ps is O(1e-4) s/m, so its tolerance must be absolute and small.
+    TOLS = dict(t=2e-5, z=0.1, p=1e-8, angle=1e-3, z_eigenray=1.0)
 
     def _run_rays(self):
         env = _munk_env(r_max=50e3, nr=30, nz=400)
@@ -384,21 +429,8 @@ class TestMunkRegression:
         ref = np.load(self.FIXTURE)
         rf = self._run_rays()
 
-        # Tolerances are ~5x the drift seen between machines / dependency versions
-        # (fixture vs. a 2026-12 rebuild: dt 1.3e-6 s, dz 9e-3 m, dp 1.5e-9 s/m).
-        # ps is O(1e-4) s/m, so its tolerance must be absolute and small.
-        np.testing.assert_allclose(
-            rf.ts, ref["ts"], rtol=0, atol=TOL_T, err_msg="Travel times changed"
-        )
-        np.testing.assert_allclose(
-            rf.zs, ref["zs"], rtol=0, atol=TOL_Z, err_msg="Depths changed"
-        )
-        np.testing.assert_allclose(
-            rf.ps, ref["ps"], rtol=0, atol=TOL_P, err_msg="Ray parameters changed"
-        )
-        np.testing.assert_array_equal(rf.thetas, ref["thetas"])
-        np.testing.assert_array_equal(rf.n_botts, ref["n_botts"])
-        np.testing.assert_array_equal(rf.n_surfs, ref["n_surfs"])
+        outputs = {k: getattr(rf, k) for k in ref.files}
+        _assert_matches_fixture(outputs, ref, self.TOLS)
 
 
 def _range_dependent_env():
@@ -436,6 +468,12 @@ class TestPipelineRegression:
     RECEIVER_DEPTHS = [800.0, 2000.0]
     FAN_KEYS = ("thetas", "rs", "ts", "zs", "ps", "n_botts", "n_surfs")
     EIG_KEYS = ("ts", "zs", "ps", "launch_angles", "received_angles", "n_botts", "n_surfs")
+    # Bottom interaction in a range-dependent field amplifies CPU-level rounding
+    # differences more than the Munk case. Measured drift vs. this fixture: CI
+    # runner dt 2.3e-5 s; Numba "generic" target dt 3.2e-5 s, dz 0.20 m,
+    # dp 1.8e-8 s/m, eigenray angles 5e-4 deg. Eigenray depths are only
+    # converged to find_eigenrays' ztol=1 m.
+    TOLS = dict(t=1e-4, z=1.0, p=1e-7, angle=3e-3, z_eigenray=1.0)
 
     @pytest.fixture(scope="class")
     def outputs(self):
@@ -482,26 +520,7 @@ class TestPipelineRegression:
             np.savez(self.FIXTURE, **outputs)
             pytest.skip("Fixture (re)generated; skipping comparison")
 
-        ref = np.load(self.FIXTURE)
-        assert set(outputs) == set(ref.files)
-        for k, ref_val in ref.items():
-            val = outputs[k]
-            assert val.shape == ref_val.shape, f"{k}: shape {val.shape} != {ref_val.shape}"
-            if k.endswith(("_n_botts", "_n_surfs", "_n_bottom", "_n_surface")):
-                np.testing.assert_array_equal(val, ref_val, err_msg=k)
-                continue
-            eig = k.startswith("eig")
-            if k.endswith(("_ts", "_t")):
-                atol = TOL_T
-            elif k.endswith(("_ps", "_p")):
-                atol = TOL_P
-            elif k.endswith("_angles"):
-                atol = TOL_ANGLE
-            elif eig and k.endswith("_zs"):
-                atol = TOL_Z_EIGENRAY
-            else:  # depths and ranges, meters
-                atol = TOL_Z
-            np.testing.assert_allclose(val, ref_val, rtol=0, atol=atol, err_msg=k)
+        _assert_matches_fixture(outputs, np.load(self.FIXTURE), self.TOLS)
 
 
 # ---------------------------------------------------------------------------
