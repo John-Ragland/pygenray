@@ -94,22 +94,26 @@ def shoot_rays(
     if len(launch_angles) < 70:
         rays_ls = []
         for launch_angle in tqdm(launch_angles, desc="Computing ray fan"):
-            rays_ls.append(
-                shoot_ray(
-                    source_depth,
-                    source_range,
-                    launch_angle,
-                    receiver_range,
-                    num_range_save,
-                    environment,
-                    rtol=rtol,
-                    terminate_backwards=terminate_backwards,
-                    debug=debug,
-                    flatearth=flatearth,
-                )
+            # `launch_angles` is already in the internal ODE convention, but
+            # shoot_ray() expects the user-facing convention (it flips the sign
+            # itself), so undo the flip here.
+            ray = shoot_ray(
+                source_depth,
+                source_range,
+                -launch_angle,
+                receiver_range,
+                num_range_save,
+                environment,
+                rtol=rtol,
+                terminate_backwards=terminate_backwards,
+                debug=debug,
+                flatearth=flatearth,
             )
-        # shoot_ray automatically saves launch angle to ray object
-        # launch angle doesn't need to be set manually here
+            if ray is not None:
+                # shoot_ray() stores the internal-convention angle; record the
+                # user-facing angle, matching the multiprocessing branch.
+                ray.launch_angle = -launch_angle
+            rays_ls.append(ray)
 
         # remove dropped rays
         rays_ls_nonone = [ray for ray in rays_ls if ray is not None]
