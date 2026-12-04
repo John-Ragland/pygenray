@@ -7,6 +7,39 @@ from functools import partial
 from tqdm import tqdm
 import time
 
+#: Default absolute tolerance per ray variable, ordered [travel time (s), depth (m),
+#: ray parameter (s/m)]. Used when ``atol=None``.
+DEFAULT_ATOL = (1e-6, 1e-6, 1e-6)
+
+
+def _resolve_atol(atol):
+    """
+    Return the absolute tolerance passed to :func:`scipy.integrate.solve_ivp`.
+
+    Parameters
+    ----------
+    atol : None, float or array-like of length 3
+        ``None`` gives :data:`DEFAULT_ATOL`. A scalar applies to every ray variable. A
+        length-3 sequence is per variable: [travel time (s), depth (m), ray parameter (s/m)].
+
+    Returns
+    -------
+    atol : np.ndarray (3,)
+    """
+    if atol is None:
+        atol = DEFAULT_ATOL
+    atol = np.asarray(atol, dtype=float)
+    if atol.ndim == 0:
+        atol = np.full(3, float(atol))
+    if atol.shape != (3,):
+        raise ValueError(
+            "atol must be a scalar or a length-3 sequence "
+            f"[travel time, depth, ray parameter], got shape {atol.shape}"
+        )
+    if np.any(~np.isfinite(atol)) or np.any(atol <= 0):
+        raise ValueError(f"atol values must be positive and finite, got {atol}")
+    return atol
+
 
 def shoot_rays(
     source_depth: float,
@@ -16,6 +49,7 @@ def shoot_rays(
     num_range_save: int,
     environment: pr.OceanEnvironment2D,
     rtol=1e-9,
+    atol=None,
     terminate_backwards: bool = True,
     n_processes: int = None,
     debug: bool = True,
@@ -42,6 +76,12 @@ def shoot_rays(
         OceanEnvironment object specifying sound speed and bathymetry.
     rtol : float
         relative tolerance for the ODE solver, default is 1e-9
+    atol : float or array-like of length 3, optional
+        absolute tolerance for the ODE solver. A scalar applies to every ray variable; a
+        length-3 sequence sets it per variable, in the order [travel time (s), depth (m),
+        ray parameter (s/m)]. The ray parameter is O(1e-4) s/m, so a scalar atol mostly
+        leaves it uncontrolled; see the Integration Tolerances page of the docs. Default
+        is :data:`DEFAULT_ATOL`.
     terminate_backwards : bool
         whether to terminate ray if it bounces backwards
     n_processes : int
@@ -65,6 +105,7 @@ def shoot_rays(
     if type(launch_angles) is list:
         launch_angles = np.array(launch_angles)
     launch_angles = -launch_angles
+    atol = _resolve_atol(atol)  # validate here: pool workers swallow exceptions
 
     if n_processes is None:
         n_processes = mp.cpu_count()
@@ -103,6 +144,7 @@ def shoot_rays(
                     num_range_save,
                     environment,
                     rtol=rtol,
+                    atol=atol,
                     terminate_backwards=terminate_backwards,
                     debug=debug,
                     flatearth=flatearth,
@@ -151,6 +193,7 @@ def shoot_rays(
                 num_range_save=num_range_save,
                 array_metadata=array_metadata,
                 rtol=rtol,
+                atol=atol,
                 terminate_backwards=terminate_backwards,
             )
 
@@ -208,6 +251,7 @@ def shoot_ray(
     num_range_save: int,
     environment: pr.OceanEnvironment2D,
     rtol=1e-9,
+    atol=None,
     terminate_backwards: bool = True,
     debug: bool = True,
     flatearth: bool = True,
@@ -233,6 +277,12 @@ def shoot_ray(
         OceanEnvironment object specifying sound speed and bathymetry.
     rtol : float
         relative tolerance for the ODE solver, default is 1e-6
+    atol : float or array-like of length 3, optional
+        absolute tolerance for the ODE solver. A scalar applies to every ray variable; a
+        length-3 sequence sets it per variable, in the order [travel time (s), depth (m),
+        ray parameter (s/m)]. The ray parameter is O(1e-4) s/m, so a scalar atol mostly
+        leaves it uncontrolled; see the Integration Tolerances page of the docs. Default
+        is :data:`DEFAULT_ATOL`.
     terminate_backwards : bool
         whether to terminate ray if it bounces backwards)
     debug : bool
@@ -249,6 +299,7 @@ def shoot_ray(
 
     # flip launch angle to match sign convention
     launch_angle = -launch_angle
+    atol = _resolve_atol(atol)
 
     cin, cpin, rin, zin, depths, depth_ranges, bottom_angles = _unpack_envi(
         environment, flatearth=flatearth
@@ -300,6 +351,7 @@ def shoot_ray(
         rtol,
         terminate_backwards,
         debug,
+        atol=atol,
     )
 
     if full_ray is None:
@@ -338,6 +390,7 @@ def _shoot_ray_array(
     rtol=1e-9,
     terminate_backwards: bool = True,
     debug: bool = True,
+    atol=None,
 ):
     """
     Integrate single ray. Integration is terminated at bottom and surface reflections, and reflection angle is calculated and updated. Integration is looped until ray reaches receiver range. If there is an error in the integration, the function returns None, None, None, None.
@@ -374,6 +427,12 @@ def _shoot_ray_array(
         OceanEnvironment object specifying sound speed and bathymetry.
     rtol : float
         relative tolerance for the ODE solver, default is 1e-6
+    atol : float or array-like of length 3, optional
+        absolute tolerance for the ODE solver. A scalar applies to every ray variable; a
+        length-3 sequence sets it per variable, in the order [travel time (s), depth (m),
+        ray parameter (s/m)]. The ray parameter is O(1e-4) s/m, so a scalar atol mostly
+        leaves it uncontrolled; see the Integration Tolerances page of the docs. Default
+        is :data:`DEFAULT_ATOL`.
     terminate_backwards : bool
         whether to terminate ray if it bounces backwards. Default True.
     debug : bool
@@ -414,6 +473,7 @@ def _shoot_ray_array(
             depths,
             depth_ranges,
             rtol=rtol,
+            atol=atol,
         )
 
         if len(sol.t) == 0:
@@ -493,6 +553,7 @@ def _shoot_single_ray_process(
     num_range_save: int,
     array_metadata: dict,
     rtol=1e-9,
+    atol=None,
     terminate_backwards: bool = True,
     debug: bool = False,
 ):
@@ -517,6 +578,12 @@ def _shoot_single_ray_process(
             cin, cpin, rin, zin, depths, depth_ranges, bottom_angle, x_eval
     rtol : float
         relative tolerance for the ODE solver, default is 1e-6
+    atol : float or array-like of length 3, optional
+        absolute tolerance for the ODE solver. A scalar applies to every ray variable; a
+        length-3 sequence sets it per variable, in the order [travel time (s), depth (m),
+        ray parameter (s/m)]. The ray parameter is O(1e-4) s/m, so a scalar atol mostly
+        leaves it uncontrolled; see the Integration Tolerances page of the docs. Default
+        is :data:`DEFAULT_ATOL`.
     debug : bool
         whether to print debug information, default is False
 
@@ -557,6 +624,7 @@ def _shoot_single_ray_process(
             rtol,
             terminate_backwards,
             debug,
+            atol=atol,
         )
 
         range_save = np.linspace(source_range, receiver_range, num_range_save)
@@ -603,6 +671,7 @@ def _shoot_ray_segment(
     depths: np.array,
     depth_ranges: np.array,
     rtol=1e-9,
+    atol=None,
     **kwargs,
 ):
     """
@@ -636,6 +705,12 @@ def _shoot_ray_segment(
         (optional, if not provided, will use default t_eval for :func:`scipy.integrate.solve_ivp`)
     rtol : float
         relative tolerance for the ODE solver, default is 1e-6
+    atol : float or array-like of length 3, optional
+        absolute tolerance for the ODE solver. A scalar applies to every ray variable; a
+        length-3 sequence sets it per variable, in the order [travel time (s), depth (m),
+        ray parameter (s/m)]. The ray parameter is O(1e-4) s/m, so a scalar atol mostly
+        leaves it uncontrolled; see the Integration Tolerances page of the docs. Default
+        is :data:`DEFAULT_ATOL`.
     debug : bool
         whether to print debug information, default is False
     **kwargs : dict
@@ -676,6 +751,7 @@ def _shoot_ray_segment(
         args=(cin, cpin, rin, zin, depths, depth_ranges),
         events=events,
         rtol=rtol,
+        atol=_resolve_atol(atol),
         dense_output=True,
         **kwargs,
     )
@@ -787,6 +863,7 @@ def _interpolate_ray(sols: list, range_save: np.array):
 
 
 __all__ = [
+    "DEFAULT_ATOL",
     "_shoot_ray_segment",
     "shoot_rays",
     "shoot_ray",
