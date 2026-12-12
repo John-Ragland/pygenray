@@ -1,9 +1,9 @@
 """
 Figures and tables for the integration-tolerance study (see run_study.py).
 
-    uv run python docs/integration_tolerances/make_figures.py
+    uv run python dev/integration_tolerance/make_figures.py
 
-Writes ``frontier.png``, ``fan_errors.png`` and ``tables.md`` next to this file.
+Writes ``frontier.png``, ``fan_errors.png`` and ``tables.md`` in ``docs/design/integration_tolerance/``.
 """
 
 import pathlib
@@ -18,6 +18,7 @@ import pandas as pd
 import analysis
 
 HERE = pathlib.Path(__file__).parent
+DOCS = HERE.parents[1] / "docs" / "design" / "integration_tolerance"
 
 # categorical slots 1-4 of the reference palette, fixed order
 BLUE, ORANGE, AQUA, YELLOW = "#257de0", "#f47230", "#00b894", "#f2a600"
@@ -87,7 +88,7 @@ def frontier(s):
     fig.suptitle("Accuracy vs. cost at 150 km: 72 rays per point (63 for variable bathymetry, one "
                  "ill-conditioned fan excluded); lower-left is better", color=INK, fontsize=10.5)
     fig.tight_layout(rect=(0, 0.07, 1, 0.97))
-    fig.savefig(HERE / "frontier.png", dpi=150, facecolor="white")
+    fig.savefig(DOCS / "frontier.png", dpi=150, facecolor="white")
     plt.close(fig)
 
 
@@ -117,7 +118,7 @@ def fan_errors(df):
     h, l = axes[0].get_legend_handles_labels()
     fig.legend(h, l, loc="lower center", ncol=4, bbox_to_anchor=(0.5, -0.02))
     fig.tight_layout(rect=(0, 0.1, 1, 1))
-    fig.savefig(HERE / "fan_errors.png", dpi=150, facecolor="white")
+    fig.savefig(DOCS / "fan_errors.png", dpi=150, facecolor="white")
     plt.close(fig)
 
 
@@ -177,7 +178,7 @@ def tables(df, s, meta):
                 f"{np.max(np.abs(np.diff(z))):.3g} m | {mx(*TODAY):.3g} m | {mx(*PROPOSED):.3g} m | "
                 f"{mx('reference check', 'DOP853 rtol=1e-12'):.3g} m |"
             )
-    (HERE / "tables.md").write_text("\n".join(out) + "\n")
+    (DOCS / "tables.md").write_text("\n".join(out) + "\n")
 
 
 def main():

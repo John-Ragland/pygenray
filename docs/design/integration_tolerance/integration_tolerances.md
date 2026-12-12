@@ -62,9 +62,9 @@ ray = pr.shoot_ray(source_depth, 0, 10.0, 150e3, 1000, env,
 
 ## Study
 
-Script: `docs/integration_tolerances/run_study.py`; figures and tables:
-`docs/integration_tolerances/make_figures.py`; raw per-ray results:
-`docs/integration_tolerances/results/rays.csv.gz`.
+Script: `dev/integration_tolerance/run_study.py`; figures and tables:
+`dev/integration_tolerance/make_figures.py`; raw per-ray results:
+`dev/integration_tolerance/results/rays.csv.gz`.
 
 **Geometry.** 150 km range, source at 1000 m, flat-earth transform on (the default). Eight fans
 centred on ±4°, ±8°, ±12°, ±16°, each of 9 rays spanning ±1 millidegree. That is 72 rays per
@@ -115,7 +115,7 @@ loaded at the time, which is one reason cost is reported as `nfev`.
 
 ## Results
 
-![Accuracy vs cost](integration_tolerances/frontier.png)
+![Accuracy vs cost](frontier.png)
 
 *Figure 1. End-depth error (top) and travel-time error along the timefront (bottom) against the
 cost per ray, for three families of settings. Circled: today's default and the proposed default.
@@ -134,7 +134,7 @@ Dashed: agreement of the two reference solutions (the floor of what can be measu
 | check reference (DOP853, rtol 1e-12) | 294× / 108× / 108× | 0.00026 / 0.0019 / 0.014 | 0.004 / 0.0024 / 0.0033 | 0.00084 / 0.0054 |
 
 "Scaled" means `atol = rtol × [100 s, 1000 m, 1e-4 s/m]`. Cost is relative to today's settings in
-the same environment. The full per-setting table is in `docs/integration_tolerances/tables.md`.
+the same environment. The full per-setting table is in `docs/design/integration_tolerance/tables.md`.
 
 What the study shows:
 
@@ -155,7 +155,7 @@ What the study shows:
    the timefront, not off it. For multiply bottom-bouncing rays (`gm_bathy`) the timefront error
    at today's settings is 15 µs, and 0.1 µs at the proposed settings.
 
-![Ray-to-ray jitter of the end-depth error](integration_tolerances/fan_errors.png)
+![Ray-to-ray jitter of the end-depth error](fan_errors.png)
 
 *Figure 2. End-depth error against launch angle within single 2-millidegree fans. With today's
 settings (blue) the error flips sign between neighbouring rays. It is noise, not a bias, and
@@ -226,9 +226,9 @@ default.
 ## Reproducing
 
 ```bash
-uv run python docs/integration_tolerances/run_study.py --workers 16   # ~2 min on 16 cores
-uv run python docs/integration_tolerances/make_figures.py
+uv run python dev/integration_tolerance/run_study.py --workers 16   # ~2 min on 16 cores
+uv run python dev/integration_tolerance/make_figures.py
 ```
 
 `run_study.py --quick` runs a 2-fan smoke test. The 150 km GM field is generated on first use and
-cached (not committed) in `docs/integration_tolerances/results/`.
+cached (not committed) in `dev/integration_tolerance/results/`.

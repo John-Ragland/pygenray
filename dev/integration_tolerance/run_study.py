@@ -9,10 +9,10 @@ evaluations (nfev) and the wall time.
 
 Run from the repository root:
 
-    uv run python docs/integration_tolerances/run_study.py [--workers 24] [--quick]
+    uv run python dev/integration_tolerance/run_study.py [--workers 24] [--quick]
 
-Writes ``docs/integration_tolerances/results/rays.csv.gz`` (one row per traced ray) and
-``docs/integration_tolerances/results/meta.json``. Figures and summary tables are made by
+Writes ``dev/integration_tolerance/results/rays.csv.gz`` (one row per traced ray) and
+``dev/integration_tolerance/results/meta.json``. Figures and summary tables are made by
 ``make_figures.py``.
 """
 

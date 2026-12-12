@@ -13,7 +13,7 @@ Some of the main functionality of this package is still under development. If yo
 
 api
 benchmark
-integration_tolerances
+design/integration_tolerance/integration_tolerances
 
 ```
 
