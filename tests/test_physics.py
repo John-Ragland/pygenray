@@ -714,3 +714,141 @@ class TestBackwardsShooting:
         )
         assert single is not None
         np.testing.assert_allclose(rf.zs[idx], single.z, atol=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# H.  Launch-angle sign convention: serial vs multiprocessing shoot_rays()
+# ---------------------------------------------------------------------------
+
+
+class TestShootRaysLaunchAngleSign:
+    """
+    shoot_rays() has a serial branch (< 70 rays) and a multiprocessing branch
+    (>= 70 rays). Both must launch rays in the user-facing convention
+    (positive launch angle = toward the surface) and report the same angle
+    in RayFan.thetas. Regression for a double sign flip in the serial branch
+    that launched rays in the mirrored direction while still labelling them
+    with the requested angle.
+    """
+
+    SOURCE_DEPTH = 1000.0
+    # asymmetric so a mirrored (theta -> -theta) launch cannot match by chance
+    SERIAL_ANGLES = [7.0, -3.0]
+    N_SAVE = 31
+    KW = dict(debug=False, flatearth=False)
+
+    @staticmethod
+    def _ranges(direction):
+        return (0.0, 20e3) if direction == "forward" else (20e3, 0.0)
+
+    @pytest.mark.parametrize("direction", ["forward", "backward"])
+    def test_serial_matches_multiprocessing(self, direction):
+        env = _munk_env(r_max=20e3, nr=20, nz=400)
+        src_r, rec_r = self._ranges(direction)
+
+        serial = shoot_rays(
+            self.SOURCE_DEPTH, src_r, self.SERIAL_ANGLES, rec_r, self.N_SAVE, env,
+            **self.KW,
+        )
+        pool_angles = np.concatenate(
+            [self.SERIAL_ANGLES, np.linspace(-15.0, 15.0, 68)]
+        )
+        assert len(pool_angles) >= 70  # multiprocessing branch
+        pool = shoot_rays(
+            self.SOURCE_DEPTH, src_r, pool_angles, rec_r, self.N_SAVE, env,
+            n_processes=2, **self.KW,
+        )
+
+        assert len(serial) == len(self.SERIAL_ANGLES)
+        assert len(pool) == len(pool_angles)
+        np.testing.assert_array_equal(serial.thetas, self.SERIAL_ANGLES)
+        np.testing.assert_array_equal(pool.thetas[:2], self.SERIAL_ANGLES)
+
+        np.testing.assert_allclose(serial.zs, pool.zs[:2], rtol=0, atol=1e-9)
+        np.testing.assert_allclose(serial.ts, pool.ts[:2], rtol=0, atol=1e-12)
+        np.testing.assert_allclose(serial.rs, pool.rs[:2], rtol=0, atol=1e-9)
+
+    @pytest.mark.parametrize("direction", ["forward", "backward"])
+    def test_serial_matches_shoot_ray(self, direction):
+        env = _munk_env(r_max=20e3, nr=20, nz=400)
+        src_r, rec_r = self._ranges(direction)
+        theta = 10.0
+
+        fan = shoot_rays(
+            self.SOURCE_DEPTH, src_r, [theta], rec_r, self.N_SAVE, env, **self.KW
+        )
+        single = shoot_ray(
+            self.SOURCE_DEPTH, src_r, theta, rec_r, self.N_SAVE, env, **self.KW
+        )
+        assert single is not None
+        assert fan.thetas[0] == theta
+        np.testing.assert_allclose(fan.zs[0], single.z, rtol=0, atol=1e-9)
+        np.testing.assert_allclose(fan.ts[0], single.t, rtol=0, atol=1e-12)
+
+    @pytest.mark.parametrize("theta", [10.0, -10.0])
+    def test_positive_angle_goes_toward_surface(self, theta):
+        """Ray.z is stored as -depth, so shallower means larger z."""
+        env = _munk_env(r_max=20e3, nr=20, nz=400)
+        fan = shoot_rays(
+            self.SOURCE_DEPTH, 0.0, [theta], 20e3, 21, env, **self.KW
+        )
+        depth_1km = -fan.zs[0, 1]  # range grid spacing is 1 km
+        if theta > 0:
+            assert depth_1km < self.SOURCE_DEPTH
+        else:
+            assert depth_1km > self.SOURCE_DEPTH
+
+
+class TestFindEigenraysSmallFan:
+    """
+    find_eigenrays() brackets on RayFan.thetas and re-shoots with shoot_ray(),
+    so a fan from the serial shoot_rays() branch must give the same eigenrays
+    as one from the multiprocessing branch.
+    """
+
+    def test_serial_fan_matches_multiprocessing_fan(self):
+        from pygenray.eigenrays import find_eigenrays
+
+        env = _munk_env(r_max=30e3, nr=20, nz=400)
+        kw = dict(debug=False, flatearth=False)
+        src_d, rec_r, n_save = 1000.0, 30e3, 31
+        receiver_depths = [2500.0, 1800.0]
+
+        fans = {
+            "serial": shoot_rays(
+                src_d, 0.0, np.linspace(-11.0, 13.0, 25), rec_r, n_save, env, **kw
+            ),
+            "pool": shoot_rays(
+                src_d, 0.0, np.linspace(-11.0, 13.0, 73), rec_r, n_save, env,
+                n_processes=2, **kw,
+            ),
+        }
+        erays = {
+            name: find_eigenrays(
+                fan, receiver_depths, src_d, 0.0, rec_r, n_save, env,
+                ztol=0.1, num_workers=2, **kw,
+            )
+            for name, fan in fans.items()
+        }
+
+        for ridx, rd in enumerate(receiver_depths):
+            s, p = erays["serial"], erays["pool"]
+            assert s.num_eigenrays_found[ridx] == p.num_eigenrays_found[ridx] == 2
+            so = np.argsort(s.launch_angles[ridx])
+            po = np.argsort(p.launch_angles[ridx])
+            # one upward- and one downward-launched eigenray for each depth
+            assert np.sign(s.launch_angles[ridx][so]).tolist() == [-1, 1]
+            np.testing.assert_allclose(
+                s.launch_angles[ridx][so], p.launch_angles[ridx][po], atol=5e-3
+            )
+            np.testing.assert_allclose(
+                s.ts[ridx][so, -1], p.ts[ridx][po, -1], atol=1e-5
+            )
+            np.testing.assert_allclose(-s.zs[ridx][:, -1], rd, atol=0.1)
+
+            # reported launch angles are user-facing: re-shooting reproduces them
+            for k in range(len(s.launch_angles[ridx])):
+                ray = shoot_ray(
+                    src_d, 0.0, s.launch_angles[ridx][k], rec_r, n_save, env, **kw
+                )
+                np.testing.assert_allclose(ray.z, s.zs[ridx][k], atol=1e-6)
