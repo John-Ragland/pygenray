@@ -81,40 +81,6 @@ def find_eigenrays(
         erays_dict[rd_idx] = []
         failed_eray_theta_brackets[rd_idx] = []
 
-        # This code block checks if ray fan already contains ray within depth tolerance.
-        # If so, that eigenray is removed from the search and the ray fan ray is used.
-        # This block works, but if num_range_save is different between RayFan and `find_eigenrays`
-        # there is a bug that breaks re-shooting eigenrays
-        # time efficiency that this block saves is not worth finding the bug at this time.
-        # will likely be removed in the future.
-        """
-        eray_found_idxs = []
-        for eray_idx in range(num_eigenrays[receiver_depth]):
-            z1_distance = np.abs(z1s[eray_idx] + receiver_depth)
-            z2_distance = np.abs(z2s[eray_idx] + receiver_depth)
-
-            if (z1_distance < ztol) or (z2_distance < ztol):
-                bracket_winner = np.argmin([z1_distance, z2_distance])
-
-                ray = rays[int(bracket_idxs[eray_idx, bracket_winner])]
-
-                if num_range_save == len(ray.r):
-                    erays_dict[rd_idx].append(ray)
-                else:
-                    print(ray.launch_angle)
-                    erays_dict[rd_idx].append(pr.shoot_ray(source_depth, source_range, -ray.launch_angle, receiver_range, num_range_save, environment, **kwargs))
-
-                eray_found_idxs.append(eray_idx)
-            else:
-                continue
-
-        # remove found eigenrays from search
-        z1s = np.delete(z1s, eray_found_idxs)
-        z2s = np.delete(z2s, eray_found_idxs)
-        theta1s = np.delete(theta1s, eray_found_idxs)
-        theta2s = np.delete(theta2s, eray_found_idxs)
-        """
-
         regula_falsi_thetas = theta1s - (z1s + receiver_depth) * (theta2s - theta1s) / (
             z2s - z1s
         )
