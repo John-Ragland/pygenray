@@ -31,7 +31,7 @@ exclude_patterns = [
     ".DS_Store",
     ".env",
     ".venv",
-    "design/integration_tolerance/tables.md",
+    "design",
 ]
 
 html_theme = "furo"
