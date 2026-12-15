@@ -247,9 +247,9 @@ class RayFan:
 
         plot_kwargs = {"c": "k", "lw": 1, "alpha": alpha_val}
         plot_kwargs.update(kwargs)
-        _ = plt.plot(self.rs.T, self.zs.T, **plot_kwargs)
+        _ = plt.plot(self.rs.T/1000, self.zs.T, **plot_kwargs)
 
-        plt.xlabel("range [m]")
+        plt.xlabel("range [km]")
         plt.ylabel("depth [m]")
         plt.ylim([self.zs.min(), self.zs.max()])
         plt.title("Ray Fan")
@@ -660,4 +660,212 @@ class EigenRays:
         io.savemat(filename, {"eigenrays": data})
 
 
-__all__ = ["Ray", "RayFan", "EigenRays"]
+class Arrivals:
+    """
+    Arrivals Object - store all parameters associated with acoustic ray arrivals.
+
+    Usually constructed by :func:`pr.get_arrivals`. Each eigenray's end point is slid along the
+    timefront onto the exact receiver depth with a first-order correction:
+
+    .. math::
+        t = t_{raw} - p_{raw} \\, (z_{raw} + z_{rx})
+
+    where :math:`t_{raw}, z_{raw}, p_{raw}` are the traced end time, depth and ray parameter
+    (negative-down convention) and :math:`z_{rx}` is the positive receiver depth. Only ``ts`` and
+    ``zs`` are corrected; ``ps`` and ``received_angles`` are the traced values at ``z_raw``.
+
+    Parameters
+    ----------
+    rayfan : pr.RayFan
+        RayFan object containing all rays shot from the source to find the arrivals
+    eigenrays : pr.EigenRays
+        EigenRays object containing all eigen rays found
+    receiver_depths : list
+        List of receiver depths (positive, meters) for which eigen rays are computed.
+    source_depth : float
+        source depth (meters)
+    source_range : float
+        source range (meters)
+    receiver_range : float
+        receiver range (meters)
+    lightweight : bool, optional
+        if True, ``rayfan`` and ``eigenrays`` are not stored (set to None). Default False.
+
+    Attributes
+    ----------
+    receiver_depths : list
+        List of receiver depths for which eigen rays are computed. This is used to index the arrivals.
+    source_depth : float
+        source depth for eigen rays.
+    source_range : float
+        source range
+    receiver_range : float
+        receiver range
+    rs : dict
+        dictionary of arrival ranges. keys are receiver depth indices. values are arrays of shape (M,), where M is number of eigen rays
+    ts : dict
+        dictionary of arrival times, corrected to the receiver depth. keys are receiver depth indices. values are arrays of shape (M,), where M is number of eigen rays
+    zs : dict
+        dictionary of arrival depths (negative-down convention, exactly ``-receiver_depth``). keys are receiver depth indices. values are arrays of shape (M,), where M is number of eigen rays
+    t_raw : dict
+        dictionary of uncorrected (traced) eigenray end times. keys are receiver depth indices. values are arrays of shape (M,)
+    z_raw : dict
+        dictionary of uncorrected (traced) eigenray end depths (negative-down convention). keys are receiver depth indices. values are arrays of shape (M,)
+    ps : dict
+        dictionary of arrival ray parameters (sin(θ)/c), traced values at ``z_raw`` (not corrected). keys are receiver depth indices. values are arrays of shape (M,), where M is number of eigen rays
+    received_angles : dict
+        dictionary of arrival angles, traced values at ``z_raw`` (not corrected). keys are receiver depth indices. values are arrays of shape (M,), where M is number of eigen rays
+    launch_angles : dict
+        dictionary of eigen launch angles. keys are receiver depth indices. values are arrays of shape (M,), where M is number of eigen rays
+    n_botts : dict
+        dictionary of number of bottom reflections. keys are receiver depth indices. values are arrays of shape (M,)
+    n_surfs : dict
+        dictionary of number of surface reflections. keys are receiver depth indices. values are arrays of shape (M,)
+    ray_id : dict
+        Ray ID strings with boundary indicator. keys are receiver depth indices. values are arrays of shape (M,)
+    ray_id_int : dict
+        Ray ID integers with no boundary indicator. keys are receiver depth indices. values are arrays of shape (M,)
+    num_eigenrays : dict
+        number of eigenray brackets found in the ray fan, per receiver depth (see :class:`EigenRays`)
+    num_eigenrays_found : dict
+        number of eigenrays found, per receiver depth (see :class:`EigenRays`)
+    failed_eray_theta_brackets : dict
+        launch angle brackets for which no eigenray was found (see :class:`EigenRays`)
+    rayfan : pr.RayFan or None
+        the ray fan used to find the arrivals; None if ``lightweight``
+    eigenrays : pr.EigenRays or None
+        the uncorrected eigenrays (full paths); None if ``lightweight``
+    """
+
+    def __init__(
+        self,
+        rayfan,
+        eigenrays,
+        receiver_depths,
+        source_depth,
+        source_range,
+        receiver_range,
+        lightweight=False,
+    ):
+        self.receiver_depths = receiver_depths
+        self.source_depth = source_depth
+        self.source_range = source_range
+        self.receiver_range = receiver_range
+
+        self.num_eigenrays = eigenrays.num_eigenrays
+        self.num_eigenrays_found = eigenrays.num_eigenrays_found
+        self.failed_eray_theta_brackets = eigenrays.failed_eray_theta_brackets
+
+        self.rs = {}
+        self.ts = {}
+        self.zs = {}
+        self.t_raw = {}
+        self.z_raw = {}
+        self.ps = {}
+        self.received_angles = {}
+        self.launch_angles = {}
+        self.n_botts = {}
+        self.n_surfs = {}
+        self.ray_id = {}
+        self.ray_id_int = {}
+
+        for ridx, rd in enumerate(receiver_depths):
+            t_raw = _last_sample(eigenrays.ts[ridx])
+            z_raw = _last_sample(eigenrays.zs[ridx])
+            p_raw = _last_sample(eigenrays.ps[ridx])
+
+            self.t_raw[ridx] = t_raw
+            self.z_raw[ridx] = z_raw
+            
+            # slide along the timefront onto the receiver depth (∂τ/∂z = p)
+            self.ts[ridx] = t_raw - p_raw * (z_raw + rd)
+            self.zs[ridx] = np.full(len(t_raw), -float(rd))
+            self.rs[ridx] = _last_sample(eigenrays.rs[ridx])
+            self.ps[ridx] = p_raw
+
+            self.received_angles[ridx] = np.asarray(eigenrays.received_angles[ridx])
+            self.launch_angles[ridx] = np.asarray(eigenrays.launch_angles[ridx])
+            self.n_botts[ridx] = np.asarray(eigenrays.n_botts[ridx])
+            self.n_surfs[ridx] = np.asarray(eigenrays.n_surfs[ridx])
+            self.ray_id[ridx] = np.asarray(eigenrays.ray_id[ridx])
+            self.ray_id_int[ridx] = np.asarray(eigenrays.ray_id_int[ridx])
+
+        if lightweight:
+            self.rayfan = None
+            self.eigenrays = None
+        else:
+            self.rayfan = rayfan
+            self.eigenrays = eigenrays
+
+    def _ridx_list(self, ridxs):
+        if ridxs is None:
+            return list(range(len(self.receiver_depths)))
+        if isinstance(ridxs, (int, np.integer)):
+            return [int(ridxs)]
+        return list(ridxs)
+
+    def plot_angle_time(self, ridxs=None, **kwargs):
+        """
+        Plot received angle vs. (corrected) arrival time.
+
+        Parameters
+        ----------
+        ridxs : int or list, optional
+            receiver depth indices to plot. Default None plots all receiver depths.
+        kwargs : keyword arguments
+            passed to `plt.scatter`
+        """
+        for ridx in self._ridx_list(ridxs):
+            plt.scatter(self.ts[ridx], self.received_angles[ridx], **kwargs)
+
+        plt.xlabel("time [s]")
+        plt.ylabel("received angle [deg]")
+        plt.title("Received Angle vs Time")
+
+    def plot_correction(self, ridxs=None, **kwargs):
+        """
+        Stem plot of the time correction applied to each arrival, ``ts - t_raw``, in ms, against
+        the corrected arrival time. Arrivals are coloured by ray ID.
+
+        Parameters
+        ----------
+        ridxs : int or list, optional
+            receiver depth indices to plot. Default None plots all receiver depths.
+        kwargs : keyword arguments
+            passed to `plt.scatter` (stem heads)
+        """
+        ridxs = self._ridx_list(ridxs)
+        all_ids = np.concatenate([self.ray_id[ridx] for ridx in ridxs]) if ridxs else []
+        unique_ids = np.unique(all_ids)
+        colors = plt.cm.tab20(np.linspace(0, 1, max(len(unique_ids), 1)))
+        id_to_color = dict(zip(unique_ids, colors))
+
+        scatter_kwargs = {"s": 12, "zorder": 3}
+        scatter_kwargs.update(kwargs)
+
+        for ridx in ridxs:
+            t = self.ts[ridx]
+            dt_ms = (self.ts[ridx] - self.t_raw[ridx]) * 1e3
+            point_colors = [id_to_color[i] for i in self.ray_id[ridx]]
+            plt.vlines(t, 0, dt_ms, colors=point_colors, lw=1, zorder=2)
+            plt.scatter(t, dt_ms, c=point_colors, **scatter_kwargs)
+
+        plt.axhline(0, c="#aaaaaa", lw=0.5, zorder=1)
+        for rid in unique_ids:
+            plt.scatter([], [], color=id_to_color[rid], label=rid)
+        if len(unique_ids) > 0:
+            plt.legend(ncols=3, fontsize="small")
+        plt.xlabel("arrival time [s]")
+        plt.ylabel("time correction [ms]")
+        plt.title("Arrival Time Correction to Receiver Depth")
+
+
+def _last_sample(a):
+    """Last range sample of an (M, N) eigenray array as an (M,) float array (empty if M = 0)."""
+    a = np.asarray(a, dtype=float)
+    if a.ndim < 2:
+        return np.zeros(0)
+    return a[:, -1].copy()
+
+
+__all__ = ["Arrivals", "EigenRays", "Ray", "RayFan"]

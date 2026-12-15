@@ -18,6 +18,12 @@
     :members:
 ```
 
+## Arrivals
+```{eval-rst}
+.. automodule:: pygenray.arrivals
+    :members:
+```
+
 ## Integration Processes
 ```{eval-rst}
 .. automodule:: pygenray.integration_processes
