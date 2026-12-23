@@ -42,3 +42,21 @@
 .. automodule:: pygenray.ray_objects
     :members:
 ```
+
+## Validation
+```{eval-rst}
+.. automodule:: pygenray.validation.compare
+    :members:
+
+.. automodule:: pygenray.validation.results
+    :members:
+
+.. automodule:: pygenray.validation.methods
+    :members:
+
+.. automodule:: pygenray.validation.scenarios
+    :members:
+
+.. automodule:: pygenray.validation.reference
+    :members:
+```
