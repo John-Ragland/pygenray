@@ -219,6 +219,7 @@ def test_results_roundtrip(tmp_path):
 SCENARIO_NAMES = list(validation.SCENARIOS)
 
 
+@pytest.mark.validation
 class TestNumbaReference:
     """Today's numba reproduces the stored references to far below its own error."""
 
@@ -258,6 +259,7 @@ class TestNumbaReference:
 _OTHER_METHODS = [m for m in validation.available_methods() if m not in NUMBA_METHODS]
 
 
+@pytest.mark.validation
 class TestRegisteredMethods:
     @pytest.mark.parametrize("method", _OTHER_METHODS)
     @pytest.mark.parametrize("name", SCENARIO_NAMES)
@@ -272,6 +274,7 @@ class TestRegisteredMethods:
         assert not failures, f"{method} on {name}: " + "; ".join(failures)
 
 
+@pytest.mark.validation
 def test_cli_validate_writes_report(tmp_path):
     from pygenray.cli import main
 

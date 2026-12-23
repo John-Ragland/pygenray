@@ -86,7 +86,15 @@ Extra arrivals never fail: a method may find eigenrays that numba misses.
 
 ## The tests
 
-`tests/test_validation.py` runs with the rest of the suite:
+The unit tests of the comparison code in `tests/test_validation.py` run with the rest
+of the suite. The two gates below take about 45 s, so they are marked `validation` and
+skipped unless asked for:
+
+```bash
+uv run pytest --run-validation tests/
+```
+
+Run them before merging any change to the numba path or to a registered method.
 
 - **Reference test.** Today's numba must reproduce the stored references, with bounce
   counts and eigenray counts exactly and values to within 0.1% of numba's own error.

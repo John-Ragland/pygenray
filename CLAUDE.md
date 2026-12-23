@@ -17,6 +17,7 @@ uv run pytest tests/  # run tests
 uv run pytest tests/              # full suite
 uv run pytest tests/ --cov=pygenray  # with coverage
 uv run pytest --regenerate-physics tests/  # regenerate physics regression fixtures
+uv run pytest --run-validation tests/     # also run the slow validation tests (~45 s more)
 ```
 
 ## Architecture
@@ -44,7 +45,7 @@ uv run pygenray --benchmark           # ~15-20 min, all tiers, 1..N CPUs
 
 ## Validation
 
-`tests/test_validation.py` checks that numba reproduces the stored references in `tests/fixtures/reference/`, and that every other registered method passes the acceptance rule (see `docs/validation.md`).
+`tests/test_validation.py` checks that numba reproduces the stored references in `tests/fixtures/reference/`, and that every other registered method passes the acceptance rule (see `docs/validation.md`). These tests are marked `validation` and are skipped unless `--run-validation` is passed; run them before merging any change to the numba path or to a registered method.
 
 ```bash
 uv run pygenray --validate                          # report for numba vs references
