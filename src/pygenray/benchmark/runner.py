@@ -24,6 +24,7 @@ import numpy as np
 import pygenray as pr
 from pygenray.launch_rays import _shoot_single_ray_process, _unpack_envi
 from pygenray.benchmark.environments import TIERS, build_environment
+from pygenray.eigenrays import _PARALLEL_THRESHOLD
 
 SERIAL = 0  # n_processes value meaning "in-process, no pool"
 
@@ -386,8 +387,9 @@ def run_end_to_end(environment, n_processes, cfg):
     Public-API pipeline: :func:`shoot_rays` fan -> :func:`find_eigenrays`.
 
     Pool startup is included in the stage timings, as users pay it.
-    ``eigen_pools`` counts the receiver depths with enough brackets that
-    :func:`find_eigenrays` spawns a pool (one pool per such depth).
+    ``eigen_pools`` is the number of process pools :func:`find_eigenrays` spawns
+    (at most one per call, when the total bracket count over all receiver depths
+    exceeds its parallel threshold).
     """
     angles = np.linspace(-cfg.max_angle, cfg.max_angle, cfg.e2e_rays)
     with _silence_output():
@@ -428,7 +430,9 @@ def run_end_to_end(environment, n_processes, cfg):
         "fan_rays": len(fan),
         "brackets": int(sum(n_brackets)),
         "eigenrays_found": int(sum(erays.num_eigenrays_found.values())),
-        "eigen_pools": int(sum(n > 5 for n in n_brackets)),
+        "eigen_pools": int(
+            sum(n_brackets) > _PARALLEL_THRESHOLD and n_processes != 1
+        ),
     }
 
 
