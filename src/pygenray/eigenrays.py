@@ -123,7 +123,7 @@ def find_eigenrays(
                 )
 
             # Filter out None results and add successful rays
-            for result in results:
+            for k, result in enumerate(results):
                 if result is not None:
                     erays_dict[rd_idx].append(result)
                 else:
