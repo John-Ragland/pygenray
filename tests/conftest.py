@@ -19,6 +19,30 @@ def pytest_addoption(parser):
         default=False,
         help="Regenerate physics regression fixture and skip comparison.",
     )
+    parser.addoption(
+        "--run-validation",
+        action="store_true",
+        default=False,
+        help="Run the slow validation tests (numba vs stored references, "
+        "registered methods vs acceptance rule).",
+    )
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "validation: slow comparison against stored references; "
+        "skipped unless --run-validation is given",
+    )
+
+
+def pytest_collection_modifyitems(config, items):
+    if config.getoption("--run-validation"):
+        return
+    skip = pytest.mark.skip(reason="validation test: pass --run-validation to run")
+    for item in items:
+        if "validation" in item.keywords:
+            item.add_marker(skip)
 
 
 def _make_ray(
